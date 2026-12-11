@@ -358,7 +358,7 @@ describe("managed worktrees", () => {
       expect(snapshots).toHaveLength(1);
   });
 
-  it("prunes a real squash-merged checkout only with proof of its exact current head", async () => {
+  it("prunes a real squash-merged checkout with a deleted sibling only for its exact head", async () => {
     const root = await makeTemporaryRoot("synara-native-merged-cleanup-");
     const repo = path.join(root, "repo");
     const home = path.join(root, "home");
@@ -400,6 +400,13 @@ describe("managed worktrees", () => {
             snapshotsDir,
             git: core,
             threads: [
+              {
+                id: "deleted-sibling",
+                archivedAt: null,
+                deletedAt: "2026-10-09T00:00:00Z",
+                busy: false,
+                worktreePath: worktree.path,
+              },
               {
                 id: "archived",
                 archivedAt: "2026-10-10T00:00:00Z",
