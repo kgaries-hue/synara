@@ -35,6 +35,7 @@ export function fakeProjectionSnapshotQuery(
     getFirstActiveThreadIdByProjectId: unused,
     getThreadCheckpointContext: unused,
     getThreadTurnDiffContext: unused,
+    getLatestTurnByThreadId: unused,
     listGeneratedImageActivitiesByTurn: unused,
     listTaskLifecycleActivitiesByThreads: unused,
     getFullThreadDiffContext: unused,

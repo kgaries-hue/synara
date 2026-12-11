@@ -1314,7 +1314,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       }
       for (const process of processes) {
         const cwd = await process.getWorkingDirectory?.();
-        if (cwd && isPathInside(root, cwd)) return true;
+        // A live terminal can change directory after launch. Without a current
+        // path (including on platforms without inspection), keep the worktree.
+        if (!cwd || isPathInside(root, cwd)) return true;
       }
       return false;
     } catch {
@@ -1453,6 +1455,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
         windowsVerbatimArguments = plan.windowsVerbatimArguments;
         terminalEnv = createTerminalSpawnEnv(launch.env);
         session.cwd = launch.cwd;
+        session.clientOpensSignInLink = launch.clientOpensSignInLink === true;
       } else {
         shellCandidates = resolveShellCandidates(this.shellResolver);
         terminalEnv = createTerminalSpawnEnv(process.env, session.runtimeEnv, {
@@ -2501,6 +2504,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       pid: session.pid,
       history: session.history.toString(),
       ...(replayPreamble.length > 0 ? { replayPreamble } : {}),
+      ...(session.clientOpensSignInLink ? { clientOpensSignInLink: true } : {}),
       exitCode: session.exitCode,
       exitSignal: session.exitSignal,
       updatedAt: session.updatedAt,

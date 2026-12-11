@@ -9,6 +9,8 @@ import {
   AutomationPermissionSnapshot,
   AutomationRun,
   AutomationSchedule,
+  AutomationWatchGate,
+  AutomationWatchGateState,
   DEFAULT_AUTOMATION_STOP_AFTER_CONSECUTIVE_FAILURES,
   DEFAULT_AUTOMATION_RUNTIME_MODE,
   ModelSelection,
@@ -69,6 +71,7 @@ import {
   RestartAutomationDefinitionLoopInput,
   SetAutomationRunDeferredInput,
   SetAutomationDefinitionNextRunAtInput,
+  SetAutomationWatchGateStateInput,
   UpsertAutomationMemoryInput,
 } from "../Services/AutomationRepository.ts";
 
@@ -107,6 +110,8 @@ const AutomationDefinitionDbRow = Schema.Struct({
   acknowledgedRisks: Schema.fromJsonString(AutomationDefinition.fields.acknowledgedRisks),
   iterationCount: AutomationDefinition.fields.iterationCount,
   managedByProject: Schema.Number,
+  watchGate: Schema.NullOr(Schema.fromJsonString(AutomationWatchGate)),
+  watchGateState: Schema.NullOr(Schema.fromJsonString(AutomationWatchGateState)),
   createdAt: AutomationDefinition.fields.createdAt,
   updatedAt: AutomationDefinition.fields.updatedAt,
   archivedAt: AutomationDefinition.fields.archivedAt,
@@ -173,11 +178,14 @@ const ClaimAutomationIterationInput = Schema.Struct({
 });
 
 function toDefinition(row: AutomationDefinitionDbRow) {
+  const { watchGate, watchGateState, ...rest } = row;
   return decodeDefinition({
-    ...row,
+    ...rest,
     enabled: row.enabled === 1,
     managedByProject: row.managedByProject === 1,
     providerOptions: row.providerOptions ?? undefined,
+    // Only a gated definition carries the gate fields, so ungated ones stay byte-identical.
+    ...(watchGate ? { watchGate, watchGateState } : {}),
   }).pipe(Effect.mapError(toPersistenceDecodeError("AutomationRepository.definitionRowToDomain")));
 }
 
@@ -241,6 +249,8 @@ const makeAutomationRepository = Effect.gen(function* () {
           acknowledged_risks_json,
           iteration_count,
           managed_by_project,
+          watch_gate_json,
+          watch_gate_state_json,
           created_at,
           updated_at,
           archived_at
@@ -280,6 +290,8 @@ const makeAutomationRepository = Effect.gen(function* () {
           ${definition.acknowledgedRisks},
           ${definition.iterationCount},
           ${definition.managedByProject},
+          ${definition.watchGate},
+          ${definition.watchGateState},
           ${definition.createdAt},
           ${definition.updatedAt},
           ${definition.archivedAt}
@@ -332,6 +344,8 @@ const makeAutomationRepository = Effect.gen(function* () {
           acknowledged_risks_json AS "acknowledgedRisks",
           iteration_count AS "iterationCount",
           COALESCE(managed_by_project, 0) AS "managedByProject",
+          watch_gate_json AS "watchGate",
+          watch_gate_state_json AS "watchGateState",
           created_at AS "createdAt",
           updated_at AS "updatedAt",
           archived_at AS "archivedAt"
@@ -381,6 +395,11 @@ const makeAutomationRepository = Effect.gen(function* () {
             acknowledged_risks_json = ${definition.acknowledgedRisks},
             iteration_count = ${definition.iterationCount},
             managed_by_project = ${definition.managedByProject},
+            watch_gate_state_json = CASE
+              WHEN watch_gate_json IS ${definition.watchGate} THEN watch_gate_state_json
+              ELSE NULL
+            END,
+            watch_gate_json = ${definition.watchGate},
             updated_at = ${definition.updatedAt},
             archived_at = ${definition.archivedAt}
         WHERE automation_id = ${definition.id}
@@ -454,6 +473,8 @@ const makeAutomationRepository = Effect.gen(function* () {
           acknowledged_risks_json AS "acknowledgedRisks",
           iteration_count AS "iterationCount",
           COALESCE(managed_by_project, 0) AS "managedByProject",
+          watch_gate_json AS "watchGate",
+          watch_gate_state_json AS "watchGateState",
           created_at AS "createdAt",
           updated_at AS "updatedAt",
           archived_at AS "archivedAt"
@@ -509,6 +530,8 @@ const makeAutomationRepository = Effect.gen(function* () {
           definitions.acknowledged_risks_json AS "acknowledgedRisks",
           definitions.iteration_count AS "iterationCount",
           COALESCE(definitions.managed_by_project, 0) AS "managedByProject",
+          definitions.watch_gate_json AS "watchGate",
+          definitions.watch_gate_state_json AS "watchGateState",
           definitions.created_at AS "createdAt",
           definitions.updated_at AS "updatedAt",
           definitions.archived_at AS "archivedAt"
@@ -542,6 +565,17 @@ const makeAutomationRepository = Effect.gen(function* () {
         SET next_run_at = ${nextRunAt},
             updated_at = ${updatedAt}
         WHERE automation_id = ${id}
+      `,
+  });
+
+  const setWatchGateStateRow = SqlSchema.void({
+    Request: SetAutomationWatchGateStateInput,
+    execute: ({ id, gate, state }) =>
+      sql`
+        UPDATE automation_definitions
+        SET watch_gate_state_json = ${state}
+        WHERE automation_id = ${id}
+          AND watch_gate_json = ${gate}
       `,
   });
 
@@ -1623,6 +1657,7 @@ const makeAutomationRepository = Effect.gen(function* () {
       acknowledgedRisks: input.acknowledgedRisks ?? [],
       iterationCount: 0,
       managedByProject: request.managedByProject ?? false,
+      ...(input.watchGate ? { watchGate: input.watchGate, watchGateState: null } : {}),
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
@@ -1636,6 +1671,8 @@ const makeAutomationRepository = Effect.gen(function* () {
       completionPolicy: definition.completionPolicy ?? { type: "none" },
       completionPolicyVersion: definition.completionPolicyVersion ?? 1,
       completionPolicyUpdatedAt: definition.completionPolicyUpdatedAt ?? definition.createdAt,
+      watchGate: definition.watchGate ?? null,
+      watchGateState: null,
     }).pipe(
       Effect.mapError(toPersistenceSqlError("AutomationRepository.createDefinition:query")),
       Effect.as(definition),
@@ -1654,6 +1691,9 @@ const makeAutomationRepository = Effect.gen(function* () {
         completionPolicy: definition.completionPolicy ?? { type: "none" },
         completionPolicyVersion: definition.completionPolicyVersion ?? 1,
         completionPolicyUpdatedAt: definition.completionPolicyUpdatedAt ?? definition.createdAt,
+        watchGate: definition.watchGate ?? null,
+        // Never written by a save: see setWatchGateState.
+        watchGateState: null,
       },
       expectedUpdatedAt,
     }).pipe(
@@ -1688,6 +1728,11 @@ const makeAutomationRepository = Effect.gen(function* () {
   const setDefinitionNextRunAt: AutomationRepositoryShape["setDefinitionNextRunAt"] = (input) =>
     setDefinitionNextRunAtRow(input).pipe(
       Effect.mapError(toPersistenceSqlError("AutomationRepository.setDefinitionNextRunAt:update")),
+    );
+
+  const setWatchGateState: AutomationRepositoryShape["setWatchGateState"] = (input) =>
+    setWatchGateStateRow(input).pipe(
+      Effect.mapError(toPersistenceSqlError("AutomationRepository.setWatchGateState:update")),
     );
 
   const attachDefinitionThread: AutomationRepositoryShape["attachDefinitionThread"] = (input) =>
@@ -1829,6 +1874,12 @@ const makeAutomationRepository = Effect.gen(function* () {
                     nextRunAt: scheduleAdvance.nextRunAt,
                     updatedAt: input.now,
                   });
+            }
+            if (inserted && scheduleAdvance?.watchGateState) {
+              yield* setWatchGateStateRow({
+                id: input.automationId,
+                ...scheduleAdvance.watchGateState,
+              });
             }
             return inserted ? Option.some(run) : Option.none<AutomationRun>();
           }),
@@ -2238,6 +2289,7 @@ const makeAutomationRepository = Effect.gen(function* () {
     getDefinitionById,
     listDueDefinitions,
     setDefinitionNextRunAt,
+    setWatchGateState,
     attachDefinitionThread: (input) => protect(attachDefinitionThread(input)),
     archiveDefinition,
     list,
